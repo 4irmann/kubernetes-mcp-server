@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -257,7 +261,7 @@ func initPods(inspector api.ClusterInspector) []api.ServerTool {
 		), Handler: podsExec},
 		{Tool: api.Tool{
 			Name:        "pods_log",
-			Description: "Get the logs of a Kubernetes Pod in the current or provided namespace with the provided name",
+			Description: "Get the logs of a Kubernetes Pod in the current or provided namespace with the provided name. For large logs, select a time window with since and keep only relevant lines with pattern and max_line_length instead of raising tail",
 			InputSchema: &jsonschema.Schema{
 				Type: "object",
 				Properties: map[string]*jsonschema.Schema{
@@ -275,13 +279,26 @@ func initPods(inspector api.ClusterInspector) []api.ServerTool {
 					},
 					"tail": {
 						Type:        "integer",
-						Description: "Number of lines to retrieve from the end of the logs (Optional, default: 100)",
+						Description: "Number of lines to retrieve from the end of the logs (Optional, default: 100, or all lines within since when since is set)",
 						Default:     api.ToRawMessage(kubernetes.DefaultTailLines),
 						Minimum:     ptr.To(float64(0)),
 					},
 					"previous": {
 						Type:        "boolean",
 						Description: "Return previous terminated container logs (Optional)",
+					},
+					"since": {
+						Type:        "string",
+						Description: "Only return logs newer than a relative duration like 30s, 15m or 4h (Optional)",
+					},
+					"pattern": {
+						Type:        "string",
+						Description: "Only return log lines matching this regular expression in RE2 syntax, prefix with (?i) to ignore case, e.g. (?i)error|fatal (Optional). It is applied after tail and since",
+					},
+					"max_line_length": {
+						Type:        "integer",
+						Description: "Truncate each returned log line to this many bytes and append a marker with the number of bytes removed (Optional, default: 0, no truncation)",
+						Minimum:     ptr.To(float64(0)),
 					},
 				},
 				Required: []string{"name"},
@@ -522,16 +539,73 @@ func podsLog(params api.ToolHandlerParams) (*api.ToolCallResult, error) {
 	container := p.OptionalString("container", "")
 	previousBool := p.OptionalBool("previous", false)
 	tailInt := p.OptionalInt64("tail", 0)
+	since := p.OptionalString("since", "")
+	pattern := p.OptionalString("pattern", "")
+	maxLineLength := p.OptionalInt64("max_line_length", 0)
 	if err := p.Err(); err != nil {
 		return api.NewToolCallResult("", fmt.Errorf("failed to get pod log: %w", err)), nil
 	}
-	ret, err := kubernetes.NewCore(params).PodsLog(params.Context, ns, name, container, previousBool, tailInt)
+	var sinceSeconds int64
+	if since != "" {
+		d, err := time.ParseDuration(since)
+		if err != nil || d <= 0 {
+			return api.NewToolCallResult("", fmt.Errorf("failed to get pod log: since must be a positive duration like 30s, 15m or 4h, got %q", since)), nil
+		}
+		// Round up so that since=1500ms still covers the requested window
+		sinceSeconds = int64((d + time.Second - 1) / time.Second)
+	}
+	var re *regexp.Regexp
+	if pattern != "" {
+		var err error
+		if re, err = regexp.Compile(pattern); err != nil {
+			return api.NewToolCallResult("", fmt.Errorf("failed to get pod log: invalid pattern: %w", err)), nil
+		}
+	}
+	if maxLineLength < 0 {
+		return api.NewToolCallResult("", errors.New("failed to get pod log: max_line_length must not be negative")), nil
+	}
+	ret, err := kubernetes.NewCore(params).PodsLogWithOptions(params.Context, ns, name, kubernetes.PodsLogOptions{
+		Container:    container,
+		Previous:     previousBool,
+		Tail:         tailInt,
+		SinceSeconds: sinceSeconds,
+	})
 	if err != nil {
 		return api.NewToolCallResult("", fmt.Errorf("failed to get pod %s log in namespace %s: %w", name, ns, err)), nil
 	} else if ret == "" {
 		ret = fmt.Sprintf("The pod %s in namespace %s has not logged any message yet", name, ns)
+	} else if re != nil || maxLineLength > 0 {
+		ret = filterLogLines(ret, re, int(maxLineLength))
+		if ret == "" {
+			ret = fmt.Sprintf("No log lines of pod %s in namespace %s match pattern %q", name, ns, pattern)
+		}
 	}
 	return api.NewToolCallResult(ret, err), nil
+}
+
+// filterLogLines keeps the lines of log that match re (all lines when re is
+// nil) and cuts each kept line to maxLineLength bytes (no cut when 0). A cut
+// line ends with a marker that states how many bytes were removed, and never
+// splits a UTF-8 character.
+func filterLogLines(log string, re *regexp.Regexp, maxLineLength int) string {
+	var out strings.Builder
+	for line := range strings.Lines(log) {
+		content := strings.TrimSuffix(line, "\n")
+		if re != nil && !re.MatchString(content) {
+			continue
+		}
+		if maxLineLength > 0 && len(content) > maxLineLength {
+			cut := maxLineLength
+			for cut > 0 && !utf8.RuneStart(content[cut]) {
+				cut--
+			}
+			fmt.Fprintf(&out, "%s... [%d bytes truncated]\n", content[:cut], len(content)-cut)
+			continue
+		}
+		out.WriteString(content)
+		out.WriteByte('\n')
+	}
+	return out.String()
 }
 
 func podsRun(params api.ToolHandlerParams) (*api.ToolCallResult, error) {

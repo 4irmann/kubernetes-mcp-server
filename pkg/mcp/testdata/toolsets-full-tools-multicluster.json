@@ -822,7 +822,7 @@
       "readOnlyHint": true,
       "title": "Pods: Log"
     },
-    "description": "Get the logs of a Kubernetes Pod in the current or provided namespace with the provided name",
+    "description": "Get the logs of a Kubernetes Pod in the current or provided namespace with the provided name. For large logs, select a time window with since and keep only relevant lines with pattern and max_line_length instead of raising tail",
     "inputSchema": {
       "properties": {
         "container": {
@@ -833,6 +833,11 @@
           "description": "Optional parameter selecting which context to run the tool in. Defaults to fake-context if not set",
           "type": "string"
         },
+        "max_line_length": {
+          "description": "Truncate each returned log line to this many bytes and append a marker with the number of bytes removed (Optional, default: 0, no truncation)",
+          "minimum": 0,
+          "type": "integer"
+        },
         "name": {
           "description": "Name of the Pod to get the logs from",
           "type": "string"
@@ -841,13 +846,21 @@
           "description": "Namespace to get the Pod logs from",
           "type": "string"
         },
+        "pattern": {
+          "description": "Only return log lines matching this regular expression in RE2 syntax, prefix with (?i) to ignore case, e.g. (?i)error|fatal (Optional). It is applied after tail and since",
+          "type": "string"
+        },
         "previous": {
           "description": "Return previous terminated container logs (Optional)",
           "type": "boolean"
         },
+        "since": {
+          "description": "Only return logs newer than a relative duration like 30s, 15m or 4h (Optional)",
+          "type": "string"
+        },
         "tail": {
           "default": 100,
-          "description": "Number of lines to retrieve from the end of the logs (Optional, default: 100)",
+          "description": "Number of lines to retrieve from the end of the logs (Optional, default: 100, or all lines within since when since is set)",
           "minimum": 0,
           "type": "integer"
         }

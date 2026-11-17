@@ -382,12 +382,15 @@ In case multi-cluster support is enabled (default) and you have access to multip
   - `name` (`string`) **(required)** - Name of the Pod where the command will be executed
   - `namespace` (`string`) - Namespace of the Pod where the command will be executed
 
-- **pods_log** - Get the logs of a Kubernetes Pod in the current or provided namespace with the provided name
+- **pods_log** - Get the logs of a Kubernetes Pod in the current or provided namespace with the provided name. For large logs, select a time window with since and keep only relevant lines with pattern and max_line_length instead of raising tail
   - `container` (`string`) - Name of the Pod container to get the logs from (Optional)
+  - `max_line_length` (`integer`) - Truncate each returned log line to this many bytes and append a marker with the number of bytes removed (Optional, default: 0, no truncation)
   - `name` (`string`) **(required)** - Name of the Pod to get the logs from
   - `namespace` (`string`) - Namespace to get the Pod logs from
+  - `pattern` (`string`) - Only return log lines matching this regular expression in RE2 syntax, prefix with (?i) to ignore case, e.g. (?i)error|fatal (Optional). It is applied after tail and since
   - `previous` (`boolean`) - Return previous terminated container logs (Optional)
-  - `tail` (`integer`) - Number of lines to retrieve from the end of the logs (Optional, default: 100)
+  - `since` (`string`) - Only return logs newer than a relative duration like 30s, 15m or 4h (Optional)
+  - `tail` (`integer`) - Number of lines to retrieve from the end of the logs (Optional, default: 100, or all lines within since when since is set)
 
 - **pods_run** - Run a Kubernetes Pod in the current or provided namespace with the provided container image and optional name
   - `image` (`string`) **(required)** - Container Image to run in the Pod

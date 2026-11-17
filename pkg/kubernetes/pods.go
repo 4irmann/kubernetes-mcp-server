@@ -123,16 +123,36 @@ func (c *Core) PodsDelete(ctx context.Context, namespace, name string) (string, 
 		c.ResourcesDelete(ctx, &schema.GroupVersionKind{Group: "", Version: "v1", Kind: "Pod"}, namespace, name, nil)
 }
 
+// PodsLogOptions selects the part of a container log to read.
+type PodsLogOptions struct {
+	Container string
+	Previous  bool
+	// Tail is the number of lines to read from the end of the log. 0 reads
+	// DefaultTailLines, unless SinceSeconds is set, which then bounds the log.
+	Tail int64
+	// SinceSeconds reads only lines newer than this many seconds. 0 disables it.
+	SinceSeconds int64
+	// MaxBytes reads at most this many bytes of the log body. 0 disables it.
+	MaxBytes int64
+}
+
 func (c *Core) PodsLog(ctx context.Context, namespace, name, container string, previous bool, tail int64) (string, error) {
-	return c.PodsLogLimited(ctx, namespace, name, container, previous, tail, 0)
+	return c.PodsLogWithOptions(ctx, namespace, name, PodsLogOptions{Container: container, Previous: previous, Tail: tail})
 }
 
 // PodsLogLimited reads at most maxBytes of the log body. maxBytes <= 0 does
 // not add a limit; the cluster client still applies max_backend_response_bytes.
 func (c *Core) PodsLogLimited(ctx context.Context, namespace, name, container string, previous bool, tail, maxBytes int64) (string, error) {
+	return c.PodsLogWithOptions(ctx, namespace, name, PodsLogOptions{Container: container, Previous: previous, Tail: tail, MaxBytes: maxBytes})
+}
+
+// PodsLogWithOptions reads the log of a pod container as selected by opts.
+// The cluster client applies max_backend_response_bytes in any case.
+func (c *Core) PodsLogWithOptions(ctx context.Context, namespace, name string, opts PodsLogOptions) (string, error) {
 	namespace = c.NamespaceOrDefault(namespace)
 	pods := c.CoreV1().Pods(namespace)
 
+	container := opts.Container
 	if container == "" {
 		pod, err := pods.Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
@@ -143,18 +163,22 @@ func (c *Core) PodsLogLimited(ctx context.Context, namespace, name, container st
 
 	logOptions := &v1.PodLogOptions{
 		Container: container,
-		Previous:  previous,
+		Previous:  opts.Previous,
 	}
 
 	// Only set tailLines if a value is provided (non-zero)
-	if tail > 0 {
-		logOptions.TailLines = &tail
-	} else {
-		// Default to DefaultTailLines lines when not specified
+	if opts.Tail > 0 {
+		logOptions.TailLines = ptr.To(opts.Tail)
+	} else if opts.SinceSeconds <= 0 {
+		// Default to DefaultTailLines lines when neither tail nor since is specified
 		logOptions.TailLines = ptr.To(DefaultTailLines)
+	}
+	if opts.SinceSeconds > 0 {
+		logOptions.SinceSeconds = ptr.To(opts.SinceSeconds)
 	}
 
 	req := pods.GetLogs(name, logOptions)
+	maxBytes := opts.MaxBytes
 	if maxBytes <= 0 {
 		res := req.Do(ctx)
 		if res.Error() != nil {
